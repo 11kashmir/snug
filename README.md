@@ -13,7 +13,7 @@ These apply to every implementation step, including the ones below.
 - **Single user, local first.** No accounts, no multi-tenancy, no external infrastructure. One Python process, one SQLite file, plain files on disk.
 - **Dependencies point inward.** `domain` imports nothing from the project. `assembly` imports only `domain`. Anything doing I/O (storage, providers, web) sits around them. The core must stay testable with no network and no UI.
 - **Human-editable data.** Master files (characters, presets, lorebooks) are Markdown with YAML front matter. The app never writes a format a person can't read and fix in a text editor.
-- **Every LLM request is logged with its cost** from the first request onward.
+- **Every LLM request is logged** (tokens, latency, status) from the first request onward. Cost tracking is deferred past the first vertical slice.
 - **Secrets never touch the repo or the logs.** API keys come from environment variables or a git-ignored `.env` file and are redacted anywhere they could be printed.
 - **Check provider docs before coding against them.** LLM APIs change often. Before writing or changing an adapter, read the provider's current documentation for request shapes, usage fields, batch formats and limits. Do not rely on remembered API details.
 
@@ -52,7 +52,7 @@ snug/
 │   ├── library/                      master files on disk: load, validate, save
 │   ├── assembly/                     building the prompt: pure functions
 │   ├── chat/                         what HAPPENS in a chat: new chat, send turn, edits
-│   ├── providers/              [S1]  LLM APIs, capability flags, pricing, usage log
+│   ├── providers/              [S1]  LLM APIs, capability flags, usage log
 │   ├── jobs/                   [S1]  job queue, worker, batch polling
 │   ├── storage/                [S1]  SQLite connection, schema, migrations
 │   ├── web/
@@ -97,7 +97,7 @@ Set up an empty, working project that the following steps build on.
 
 ### Goal
 
-Send a ready-made prompt to a real LLM provider, either live (streamed) or through a batch endpoint at reduced price, and get the result back with its token usage and cost recorded. Batch jobs must survive an app restart.
+Send a ready-made prompt to a real LLM provider, either live (streamed) or through a batch endpoint at reduced price, and get the result back with its token usage recorded. Batch jobs must survive an app restart.
 
 ### In scope
 
@@ -106,7 +106,7 @@ Send a ready-made prompt to a real LLM provider, either live (streamed) or throu
 - Live streaming and non-streaming calls.
 - Batch submit, poll, collect and cancel.
 - A persistent job queue with an asyncio worker.
-- A request log with token usage and cost.
+- A request log with token usage.
 - A small dev HTTP API to exercise all of the above.
 
 ### Out of scope
@@ -127,18 +127,17 @@ Prompt assembly, chats, presets, lorebooks, summarisers and any UI. This step ta
 
 - output text and finish reason (normalised: `stop`, `length`, `filtered`, `error`, `other`, with the raw provider value kept)
 - usage: input tokens, output tokens, cache read tokens, cache write tokens (zero when not reported)
-- cost: estimated from the price table, plus the provider-reported cost when the provider returns one
 - provider request id, latency, mode (`live` or `batch`)
 
 ### Providers
 
 Each provider endpoint declares **capabilities**: streaming, batch, prompt caching, and the cache TTLs it offers. Higher layers check capabilities instead of the provider's name.
 
-1. **OpenAI-compatible adapter.** One adapter, configured per endpoint (base URL, API key env var, extra headers). Intended for OpenRouter, DeepSeek, Moonshot (Kimi) and Gemini's OpenAI-compatible endpoint. Batch support is enabled per endpoint only after checking that provider's docs; the batch flow differs between providers (some use uploaded JSONL files, some don't), so keep the batch part behind its own small interface the adapter can vary.
+1. **OpenAI-compatible adapter.** One adapter, configured per endpoint (base URL, API key env var, extra headers). Built for OpenRouter first, which is the main inference source; the same adapter should also cover DeepSeek, Moonshot (Kimi) and Gemini's OpenAI-compatible endpoint. Batch support is enabled per endpoint only after checking that provider's docs; the batch flow differs between providers (some use uploaded JSONL files, some don't), so keep the batch part behind its own small interface the adapter can vary.
 2. **Anthropic adapter.** Native Messages API: streaming, cache breakpoints, and the Message Batches API.
 3. **Mock adapter.** Deterministic and free. Streams canned text with a configurable delay and supports batch with a configurable completion time, including failure and expiry cases. Used by the test suite and later for UI work without spending money.
 
-**`providers.yaml`** (in the data directory, edited by hand) lists endpoints, their models, and prices per million tokens for input, output, cache read and cache write, plus a batch discount multiplier. Unknown prices produce a logged warning and a null cost, never a crash.
+**`providers.yaml`** (in the data directory, edited by hand) lists endpoints and their models. Live and batch access to a provider are separate endpoint entries, each with its own base URL, models and capabilities, so nothing assumes a live endpoint and a batch endpoint behave alike. Prices are not tracked yet.
 
 ### Operations each adapter offers
 
@@ -149,7 +148,7 @@ Each provider endpoint declares **capabilities**: streaming, batch, prompt cachi
 | submit_batch | Sends one or more requests as a provider batch; returns the provider batch id |
 | poll_batch | Returns the batch status and per-request progress |
 | fetch_batch_results | Returns a result or error for each request in a finished batch |
-| cancel_batch | Asks the provider to cancel a batch |
+| cancel_batch | Asks the provider to cancel a batch. OpenRouter has no cancel endpoint, so its adapter raises "not supported"; the job queue then marks the job `cancelled` locally and discards any result that arrives later |
 
 Adapters that lack batch support raise a clear "not supported" error from the batch operations.
 
@@ -159,7 +158,7 @@ A `jobs` table in SQLite. One job holds one request.
 
 - **States:** `queued` → `submitted` → `completed`, plus `failed`, `cancelled` and `expired`. `completed` means the result is stored.
 - **Fields:** id, created and updated timestamps, provider endpoint, model, serialized request, state, provider batch id, provider custom id, result (or error), attempts, purpose and external reference.
-- **Grouping:** on each tick the worker gathers queued jobs per provider endpoint and submits them together as one provider batch. A manual "flush" submits queued jobs immediately.
+- **Grouping:** on each tick the worker gathers queued jobs per provider endpoint **and model** and submits them together as one provider batch (OpenRouter allows one model and one API shape per batch). A manual "flush" submits queued jobs immediately.
 - **Worker:** an asyncio task started in the FastAPI lifespan. On startup it resumes polling every `submitted` batch. Poll interval is configurable (default 60 seconds) with backoff on errors.
 - **Safe collection:** results are written to the job rows in the same transaction that changes their state, so a crash mid-collection never loses or duplicates a result.
 - **Completion signal:** when a job reaches a final state, the worker publishes an in-process event. Nothing consumes it yet besides logging; later steps hook notifications and chat updates onto it.
@@ -176,7 +175,7 @@ Provider errors are mapped to a small set of types: authentication, rate limited
 
 ### Request log
 
-A `request_log` table with one row per provider call, live or batch: timestamp, provider endpoint, model, mode, purpose, external reference, all token counts, estimated cost, provider-reported cost, latency, final status, and error type if any. Batch rows are written when results are collected.
+A `request_log` table with one row per provider call, live or batch: timestamp, provider endpoint, model, mode, purpose, external reference, all token counts, latency, final status, and error type if any. Batch rows are written when results are collected.
 
 ### Dev HTTP API
 
@@ -184,25 +183,24 @@ For testing this step without a UI. Bound to localhost like the rest of the app.
 
 | Method and path | Does |
 | --- | --- |
-| `POST /api/requests/live` | Runs a live request and returns a server-sent event stream: text chunks, then a final event with usage and cost |
+| `POST /api/requests/live` | Runs a live request and returns a server-sent event stream: text chunks, then a final event with usage |
 | `POST /api/requests/batch` | Queues a request as a batch job; returns the job id |
 | `GET /api/jobs` | Lists jobs, filterable by state |
 | `GET /api/jobs/{id}` | One job, with its result or error |
 | `POST /api/jobs/flush` | Submits all queued jobs now |
 | `POST /api/jobs/{id}/cancel` | Cancels a queued or submitted job |
 | `GET /api/providers` | Configured endpoints, models and capabilities (no keys) |
-| `GET /api/usage` | Totals of tokens and cost, by provider, model, mode and purpose |
+| `GET /api/usage` | Totals of tokens, by provider, model, mode and purpose |
 
 ### Tests
 
 - **Adapters:** against fake HTTP responses (httpx `MockTransport`), covering stream parsing, usage parsing including cache tokens, batch submit/poll/fetch, and error mapping. Base the fixtures on response examples from current provider docs.
 - **Job queue:** with the mock adapter. Queue, flush, poll, collect; restart the worker while batches are `submitted` and check they are still collected; expiry and partial failure inside a batch; cancellation.
-- **Pricing:** cost calculation with and without cache tokens and batch discount; unknown model prices.
 - **Live smoke tests:** one per real provider, skipped unless an env var such as `SNUG_LIVE_TESTS=1` is set, using a tiny prompt and a very low max-tokens limit.
 
 ### Done when
 
-- [ ] A live request to at least one real provider streams text through `POST /api/requests/live` and logs usage and cost.
+- [ ] A live request to at least one real provider streams text through `POST /api/requests/live` and logs usage.
 - [ ] A batch request to at least one real provider is queued, submitted, collected and logged.
 - [ ] Stopping the app while a batch is in flight, then starting it again, still collects the result.
 - [ ] The mock adapter can stand in for every provider operation.
