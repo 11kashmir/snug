@@ -1,12 +1,13 @@
 """Command line entry point: ``snug init`` and ``snug serve``."""
 
 import argparse
-import sqlite3
+import asyncio
 from collections.abc import Sequence
 
 import uvicorn
 
 from snug.config import Settings, get_settings
+from snug.storage.db import migrate, open_db
 
 PROVIDERS_TEMPLATE = """\
 # Snug provider endpoints. Edit by hand.
@@ -24,8 +25,26 @@ PROVIDERS_TEMPLATE = """\
 #     api_key_env: OPENROUTER_API_KEY
 #     models:
 #       - example/model-id
+#     capabilities:
+#       streaming: true
+#   openrouter-batch:
+#     kind: openai_compatible
+#     base_url: https://openrouter.ai/api/v1
+#     api_key_env: OPENROUTER_API_KEY
+#     models:
+#       - example/model-id
+#     capabilities:
+#       batch: true
 providers: {}
 """
+
+
+async def _migrate_db(settings: Settings) -> int:
+    db = await open_db(settings.db_path)
+    try:
+        return await migrate(db)
+    finally:
+        await db.close()
 
 
 def init(settings: Settings) -> None:
@@ -33,10 +52,8 @@ def init(settings: Settings) -> None:
     data_dir.mkdir(parents=True, exist_ok=True)
     settings.library_dir.mkdir(exist_ok=True)
 
-    # Touching the schema forces SQLite to write a real file; WAL suits the
-    # async access and worker we add in step 1.
-    with sqlite3.connect(settings.db_path) as conn:
-        conn.execute("PRAGMA journal_mode=WAL")
+    version = asyncio.run(_migrate_db(settings))
+    print(f"database at schema version {version}")
 
     providers = settings.providers_file
     if providers.exists():
