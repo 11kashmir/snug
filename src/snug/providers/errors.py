@@ -25,6 +25,10 @@ class RateLimitedError(ProviderError):
     error_type = "rate_limited"
 
 
+class OutOfCreditsError(ProviderError):
+    error_type = "out_of_credits"
+
+
 class InvalidRequestError(ProviderError):
     error_type = "invalid_request"
 
