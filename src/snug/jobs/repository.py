@@ -165,7 +165,7 @@ class JobRepository:
                 if log is not None:
                     await insert_entry(self._db, log)
                 await self._db.commit()
-            except Exception:
+            except BaseException:  # includes task cancellation
                 await self._db.rollback()
                 raise
             return True
