@@ -148,7 +148,7 @@ Each provider endpoint declares **capabilities**: streaming, batch, prompt cachi
 | submit_batch | Sends one or more requests as a provider batch; returns the provider batch id |
 | poll_batch | Returns the batch status and per-request progress |
 | fetch_batch_results | Returns a result or error for each request in a finished batch |
-| cancel_batch | Asks the provider to cancel a batch. OpenRouter has no cancel endpoint, so its adapter raises "not supported"; the job queue then marks the job `cancelled` locally and discards any result that arrives later |
+| cancel_batch | Asks the provider to cancel a batch. OpenRouter can only cancel OpenAI and Google Vertex batches, and only for enabled organizations; otherwise its adapter raises "not supported". Cancelling a single job marks it `cancelled` locally and discards any result that arrives later |
 
 Adapters that lack batch support raise a clear "not supported" error from the batch operations.
 
@@ -158,7 +158,7 @@ A `jobs` table in SQLite. One job holds one request.
 
 - **States:** `queued` → `submitted` → `completed`, plus `failed`, `cancelled` and `expired`. `completed` means the result is stored.
 - **Fields:** id, created and updated timestamps, provider endpoint, model, serialized request, state, provider batch id, provider custom id, result (or error), attempts, purpose and external reference.
-- **Grouping:** on each tick the worker gathers queued jobs per provider endpoint **and model** and submits them together as one provider batch (OpenRouter allows one model and one API shape per batch). A manual "flush" submits queued jobs immediately.
+- **Grouping:** on each tick the worker gathers queued jobs per provider endpoint **and model** and submits them together as one provider batch (OpenRouter allows one model and one API shape per batch). If a submit fails for a temporary reason, or because the account is out of credits, the jobs stay `queued` and are retried with backoff. A manual "flush" submits queued jobs immediately.
 - **Worker:** an asyncio task started in the FastAPI lifespan. On startup it resumes polling every `submitted` batch. Poll interval is configurable (default 60 seconds) with backoff on errors.
 - **Safe collection:** results are written to the job rows in the same transaction that changes their state, so a crash mid-collection never loses or duplicates a result.
 - **Completion signal:** when a job reaches a final state, the worker publishes an in-process event. Nothing consumes it yet besides logging; later steps hook notifications and chat updates onto it.

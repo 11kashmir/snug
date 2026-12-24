@@ -11,6 +11,7 @@ from snug.jobs.worker import Worker, backoff_delay
 from snug.providers.errors import (
     AuthenticationError,
     InvalidRequestError,
+    OutOfCreditsError,
     ProviderUnavailableError,
     RateLimitedError,
 )
@@ -274,6 +275,22 @@ async def test_recoverable_poll_errors_keep_the_batch(repo, clock, error):
     clock.now += 1
     await w.run_once()
     assert (await repo.get(job.id)).state is JobState.COMPLETED
+
+
+async def test_out_of_credits_keeps_jobs_queued_until_topped_up(repo, db, clock):
+    adapter = Flaky(clock=clock)
+    adapter.submit_error = OutOfCreditsError("top up", status=402)
+    w = worker(repo, adapter, clock)
+    job = await repo.enqueue(request())
+
+    await w.run_once()
+    assert (await repo.get(job.id)).state is JobState.QUEUED
+    assert await log_rows(db) == []
+
+    adapter.submit_error = None
+    clock.now += 120
+    await w.run_once()
+    assert (await repo.get(job.id)).state is JobState.SUBMITTED
 
 
 async def test_unexpected_submit_error_does_not_stall_collection(repo, clock):

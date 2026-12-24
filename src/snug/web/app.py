@@ -9,11 +9,13 @@ from fastapi import FastAPI
 
 from snug import __version__
 from snug.config import Settings, get_settings
+from snug.jobs.repository import JobRepository
+from snug.jobs.worker import Worker
 from snug.providers.config import ProvidersConfig, load_providers
 from snug.providers.live import LiveService
 from snug.providers.registry import build_adapters
 from snug.storage.db import migrate, open_db
-from snug.web.routes import requests
+from snug.web.routes import jobs, requests
 
 log = logging.getLogger("snug")
 
@@ -43,8 +45,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             async with httpx.AsyncClient() as client:
                 adapters = build_adapters(providers, client)
                 app.state.live = LiveService(providers, adapters, log_db)
-                # Step 1: start the job worker here and stop it after the yield.
-                yield
+                app.state.providers = providers
+                app.state.jobs = JobRepository(db)
+                app.state.worker = Worker(app.state.jobs, adapters)
+                app.state.worker.start()
+                try:
+                    yield
+                finally:
+                    # Before the HTTP client and database close.
+                    await app.state.worker.stop()
         finally:
             if log_db is not None:
                 await log_db.close()
@@ -54,6 +63,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app = FastAPI(title="Snug", version=__version__, lifespan=lifespan)
     app.state.settings = settings
     app.include_router(requests.router)
+    app.include_router(jobs.router)
 
     @app.get("/health")
     async def health() -> dict[str, str]:

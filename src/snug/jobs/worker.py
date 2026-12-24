@@ -20,6 +20,7 @@ from snug.providers.base import Adapter, BatchEntry, BatchItem, BatchProgress, B
 from snug.providers.errors import (
     RETRYABLE,
     InvalidRequestError,
+    OutOfCreditsError,
     ProviderError,
 )
 from snug.storage.request_log import RequestLogEntry
@@ -154,7 +155,9 @@ class Worker:
         entries = [BatchEntry(custom_id=job.id, request=job.request) for job in jobs]
         try:
             batch_id = await adapter.submit_batch(entries)
-        except RETRYABLE as exc:
+        except (*RETRYABLE, OutOfCreditsError) as exc:
+            # Nothing was accepted. Running out of credits is fixed by topping up,
+            # so those jobs wait in the queue too.
             log.warning("submit to %s/%s failed, will retry: %s", endpoint, model, exc.message)
             self._back_off(key)
             return
