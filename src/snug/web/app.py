@@ -47,7 +47,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 app.state.live = LiveService(providers, adapters, log_db)
                 app.state.providers = providers
                 app.state.jobs = JobRepository(db)
-                app.state.worker = Worker(app.state.jobs, adapters)
+                app.state.worker = Worker(
+                    app.state.jobs, adapters, poll_interval=settings.poll_interval
+                )
                 app.state.worker.start()
                 try:
                     yield

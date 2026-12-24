@@ -8,7 +8,7 @@ from functools import lru_cache
 from pathlib import Path
 
 from dotenv import load_dotenv
-from pydantic import field_validator
+from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 DEFAULT_DATA_DIR = Path("~/Snug")
@@ -20,6 +20,7 @@ class Settings(BaseSettings):
     data_dir: Path = DEFAULT_DATA_DIR
     log_level: str = "INFO"
     providers_path: Path | None = None
+    poll_interval: float = Field(default=60.0, gt=0)  # seconds between batch polls
 
     @field_validator("data_dir", "providers_path")
     @classmethod
