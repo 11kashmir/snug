@@ -15,7 +15,7 @@ from snug.providers.config import ProvidersConfig, load_providers
 from snug.providers.live import LiveService
 from snug.providers.registry import build_adapters
 from snug.storage.db import migrate, open_db
-from snug.web.routes import jobs, requests
+from snug.web.routes import info, jobs, requests
 
 log = logging.getLogger("snug")
 
@@ -64,6 +64,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.settings = settings
     app.include_router(requests.router)
     app.include_router(jobs.router)
+    app.include_router(info.router)
 
     @app.get("/health")
     async def health() -> dict[str, str]:

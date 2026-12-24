@@ -71,6 +71,24 @@ class RequestLogEntry(BaseModel):
         )
 
 
+async def usage_totals(db: aiosqlite.Connection) -> list[dict]:
+    """All-time call and token totals per provider, model, mode and purpose."""
+    query = """
+        SELECT endpoint AS provider, model, mode, purpose,
+               COUNT(*) AS calls,
+               SUM(status = 'error') AS errors,
+               SUM(input_tokens) AS input_tokens,
+               SUM(output_tokens) AS output_tokens,
+               SUM(cache_read_tokens) AS cache_read_tokens,
+               SUM(cache_write_tokens) AS cache_write_tokens
+        FROM request_log
+        GROUP BY endpoint, model, mode, purpose
+        ORDER BY endpoint, model, mode, purpose
+    """
+    async with db.execute(query) as cursor:
+        return [dict(row) async for row in cursor]
+
+
 async def insert_entry(db: aiosqlite.Connection, entry: RequestLogEntry) -> None:
     """Insert a row without committing, so callers can make it part of a larger
     transaction (batch rows are written in the same transaction as the job result)."""
